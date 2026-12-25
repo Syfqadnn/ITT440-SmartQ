@@ -1,6 +1,9 @@
 __pycache__/
 *.py[cod]
-.venv/
-venv/
-smartq.db
 *.db
+*.db-wal
+*.db-shm
+.tls/
+.vscode/
+.DS_Store
+Thumbs.db
