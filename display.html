@@ -261,7 +261,7 @@
             flex-direction: column;
             align-items: center;
             justify-content: center;
-            padding: 12px 28px 18px;
+            padding: 6px 28px 46px;
             text-align: center;
         }
 
@@ -283,15 +283,16 @@
 
         .main-foot-meta {
             position: absolute;
-            left: 26px;
-            right: 26px;
-            bottom: 10px;
+            left: 28px;
+            right: 28px;
+            bottom: 14px;
             display: flex;
             justify-content: space-between;
             align-items: center;
-            font-size: 0.74rem;
-            font-weight: 600;
-            color: rgba(196, 214, 240, 0.65);
+            font-family: "Manrope", "Inter", sans-serif;
+            font-size: clamp(1.05rem, 1.45vw, 1.38rem);
+            font-weight: 700;
+            color: rgba(235, 243, 255, 0.92);
             font-variant-numeric: tabular-nums;
         }
 
@@ -676,9 +677,11 @@
             } catch (_) {}
         }
 
+        const displayTabId = sessionStorage.getItem("mdq_cid_d") || (() => { const id = Math.random().toString(36).slice(2, 10); sessionStorage.setItem("mdq_cid_d", id); return id; })();
+        let displayConnectedOnce = false;
         function connectUdpStream() {
             const pill = document.getElementById("udp-pill");
-            const es = new EventSource("/api/display/stream");
+            const es = new EventSource(`/api/display/stream?role=display&cid=${displayTabId}`);
             es.onmessage = (evt) => {
                 try {
                     const ev = JSON.parse(evt.data);
@@ -688,6 +691,8 @@
                         udpSeq = ev.udp_seq || 0;
                         document.getElementById("udp-txt").textContent = `UDP :${udpPort}`;
                         updateFootTech();
+                        if (displayConnectedOnce) fetchDisplayState(false);
+                        displayConnectedOnce = true;
                         return;
                     }
                     if (!["TICKET", "CALL", "RECALL", "COMPLETE"].includes(ev.event)) return;
@@ -700,6 +705,7 @@
                 pill.classList.add("offline");
                 document.getElementById("udp-txt").textContent = `UDP :${udpPort} ...`;
             };
+            window.addEventListener("beforeunload", () => es.close());
         }
 
         document.getElementById("btn-sound").addEventListener("click", (e) => {

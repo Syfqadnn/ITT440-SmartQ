@@ -692,6 +692,66 @@
             font-size: 0.71rem;
         }
 
+        .ip-chip {
+            font-size: 0.69rem;
+            font-weight: 600;
+            color: #dce8fa;
+            background: rgba(37, 99, 205, 0.20);
+            border: 1px solid rgba(147, 197, 253, 0.30);
+            padding: 1px 7px;
+            border-radius: 999px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* Section 2.7: Live Connected Clients (IP Addresses) */
+        .clients-card {
+            padding: 15px 20px 15px;
+        }
+
+        .clients-list {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .cli-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 7px 11px;
+            background: rgba(6, 17, 38, 0.60);
+            border: 1px solid rgba(173, 203, 250, 0.22);
+            border-radius: 8px;
+            font-size: 0.78rem;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .cli-role {
+            padding: 2px 7px;
+            border-radius: 5px;
+            font-size: 0.66rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #ffffff;
+        }
+
+        .role-kiosk   { background: var(--teal); }
+        .role-staff   { background: var(--blue); }
+        .role-display { background: var(--amber); }
+        .role-monitor { background: #6366f1; }
+
+        .cli-ip {
+            font-family: "Manrope", "Inter", sans-serif;
+            font-weight: 800;
+            color: var(--white);
+        }
+
+        .cli-time {
+            font-size: 0.71rem;
+            color: #93accf;
+        }
+
         /* Section 3.5: Concurrent Kiosk Stress Test Panel */
         .stress-card {
             padding: 18px 20px 18px;
@@ -1115,21 +1175,22 @@
                     </div>
                 </div>
 
-                <!-- 3. Side-by-Side Parent Process vs Child Process (Crystal-clear Human View) -->
-                <div class="tables-grid">
-                    <div class="panel-card log-card">
-                        <div class="sec-head">
-                            <div>
-                                <h3 id="lbl-parent-h">Parent Process (PID --)</h3>
-                                <div class="sec-sub" id="lbl-parent-sub">Terima laporan Pipe (IPC) dari Child → Siar UDP :6051 ke TV</div>
-                            </div>
-                            <span class="sec-count" id="lbl-parent-cnt">0 acara</span>
+                <!-- 2.7. Live Connected Client IPs -->
+                <div class="panel-card clients-card">
+                    <div class="sec-head" style="margin-bottom: 10px;">
+                        <div>
+                            <h3 id="lbl-cli-h">Klien Bersambung Live (Alamat IP)</h3>
+                            <div class="sec-sub" id="lbl-cli-sub">Menunjukkan IP sebenar setiap peranti (/kiosk, /staff, /display, /monitor) melalui LAN atau ngrok</div>
                         </div>
-                        <div class="log-scroll" id="parent-list">
-                            <div class="empty-row" id="txt-no-parent">Belum ada aktiviti — cuba ambil tiket di /kiosk atau panggil di /staff</div>
-                        </div>
+                        <span class="sec-count" id="lbl-cli-cnt">0 klien</span>
                     </div>
+                    <div class="clients-list" id="clients-list">
+                        <div class="empty-row" style="padding: 8px 0;" id="txt-no-cli">Tiada klien bersambung buat masa ini</div>
+                    </div>
+                </div>
 
+                <!-- 3. Side-by-Side Child Process (Left) -> Parent Process (Right) -->
+                <div class="tables-grid">
                     <div class="panel-card log-card">
                         <div class="sec-head">
                             <div>
@@ -1140,6 +1201,19 @@
                         </div>
                         <div class="log-scroll" id="child-list">
                             <div class="empty-row" id="txt-no-child">Menunggu permintaan TCP :6050...</div>
+                        </div>
+                    </div>
+
+                    <div class="panel-card log-card">
+                        <div class="sec-head">
+                            <div>
+                                <h3 id="lbl-parent-h">Parent Process (PID --)</h3>
+                                <div class="sec-sub" id="lbl-parent-sub">Terima laporan Pipe (IPC) dari Child → Siar UDP :6051 ke TV</div>
+                            </div>
+                            <span class="sec-count" id="lbl-parent-cnt">0 acara</span>
+                        </div>
+                        <div class="log-scroll" id="parent-list">
+                            <div class="empty-row" id="txt-no-parent">Belum ada aktiviti — cuba ambil tiket di /kiosk atau panggil di /staff</div>
                         </div>
                     </div>
                 </div>
@@ -1240,6 +1314,10 @@
                 ittN6: "6. Security (Auth & Counter Lock)",
                 parentH: (pid) => `Parent Process (PID ${pid || "--"})`,
                 parentSub: "Terima laporan Pipe (IPC) dari Child → Siar UDP :6051 ke TV",
+                cliH: "Klien Bersambung Live (Alamat IP)",
+                cliSub: "Menunjukkan IP sebenar setiap peranti (/kiosk, /staff, /display, /monitor) melalui LAN atau ngrok",
+                cliCnt: (n) => `${n} klien`,
+                noCli: "Tiada klien bersambung buat masa ini",
                 childH: "Child Process (fork)",
                 childSub: "Proses TCP :6050 → Simpan DB → Lapor ke Parent via Pipe",
                 fromChild: (pid) => `← Pipe dari Child ${pid}`,
@@ -1302,6 +1380,10 @@
                 ittN6: "6. Security (Auth & Counter Lock)",
                 parentH: (pid) => `Parent Process (PID ${pid || "--"})`,
                 parentSub: "Receives Pipe (IPC) from Child → Broadcasts UDP :6051 to TV",
+                cliH: "Live Connected Clients (IP Addresses)",
+                cliSub: "Shows real IP of every connected device (/kiosk, /staff, /display, /monitor) over LAN or ngrok",
+                cliCnt: (n) => `${n} clients`,
+                noCli: "No clients currently connected",
                 childH: "Child Process (fork)",
                 childSub: "Handles TCP :6050 → Saves DB → Reports to Parent via Pipe",
                 fromChild: (pid) => `← Pipe from Child ${pid}`,
@@ -1409,6 +1491,8 @@
             document.getElementById("itt-n4").textContent = t.ittN4;
             document.getElementById("itt-n5").textContent = t.ittN5;
             document.getElementById("itt-n6").textContent = t.ittN6;
+            document.getElementById("lbl-cli-h").textContent = t.cliH;
+            document.getElementById("lbl-cli-sub").textContent = t.cliSub;
             document.getElementById("p-mode").textContent = t.pMode;
             document.getElementById("lbl-parent-h").textContent = t.parentH(lastData ? lastData.server.parent_pid : "--");
             document.getElementById("lbl-parent-sub").textContent = t.parentSub;
@@ -1436,16 +1520,28 @@
             document.getElementById("view-login").classList.remove("hidden");
         }
 
+        const monTabId = sessionStorage.getItem("mdq_cid_m") || (() => { const id = Math.random().toString(36).slice(2, 10); sessionStorage.setItem("mdq_cid_m", id); return id; })();
+        let monConnectedOnce = false;
+
         function showDashboard() {
             document.getElementById("view-login").classList.add("hidden");
             document.getElementById("view-dash").classList.remove("hidden");
             document.getElementById("btn-logout").classList.remove("hidden");
             if (!esConn) {
-                esConn = new EventSource("/api/display/stream?role=monitor");
+                esConn = new EventSource(`/api/display/stream?role=monitor&cid=${monTabId}`);
                 esConn.onmessage = (evt) => {
                     try {
                         const ev = JSON.parse(evt.data);
-                        if (ev.event && ev.event !== "CONNECTED") {
+                        if (ev.event === "CONNECTED") {
+                            if (monConnectedOnce) scheduleFetchMonitor();
+                            monConnectedOnce = true;
+                            return;
+                        }
+                        if (ev.event === "CLIENT_CHANGE") {
+                            scheduleFetchMonitor();
+                            return;
+                        }
+                        if (ev.event) {
                             pulsePipeline();
                             scheduleFetchMonitor();
                         }
@@ -1453,6 +1549,7 @@
                 };
             }
         }
+        window.addEventListener("beforeunload", () => { if (esConn) esConn.close(); });
 
         function renderMonitor(d) {
             const t = I18N[lang];
@@ -1498,6 +1595,23 @@
             document.getElementById("itt-p5").textContent = t.p5(q.waiting, q.completed);
             document.getElementById("itt-p6").textContent = t.p6(m.blocked_conflicts || 0);
 
+            // Live Connected Clients (IP Addresses)
+            const conns = d.connected_clients || [];
+            document.getElementById("lbl-cli-cnt").textContent = t.cliCnt(conns.length);
+            const cliEl = document.getElementById("clients-list");
+            if (!conns.length) {
+                cliEl.innerHTML = `<div class="empty-row" style="padding:8px 0;">${t.noCli}</div>`;
+            } else {
+                const roleLabel = { kiosk: "KIOSK", staff: "STAFF", display: "DISPLAY TV", monitor: "MONITOR" };
+                cliEl.innerHTML = conns.map(c => `
+                    <div class="cli-pill">
+                        <span class="cli-role role-${c.role}">${roleLabel[c.role] || c.role}</span>
+                        <span class="cli-ip">${c.ip}</span>
+                        <span class="cli-time">${c.connected_at || ""}</span>
+                    </div>
+                `).join("");
+            }
+
             // Left Column: Parent Process (Pipe Received & UDP Broadcast)
             document.getElementById("lbl-parent-h").textContent = t.parentH(s.parent_pid);
             const pLogs = d.parent_log || [];
@@ -1534,6 +1648,7 @@
                             <div class="ev-tags">
                                 <span class="ch-pill ch-${k.channel || "TCP"}">${k.channel || "TCP"}</span>
                                 <span class="pid-chip child">Child ${k.pid}</span>
+                                ${k.client_ip ? `<span class="ip-chip">${k.client_ip}</span>` : ""}
                             </div>
                             <span class="ev-meta">
                                 <span>${k.ms} ms</span>

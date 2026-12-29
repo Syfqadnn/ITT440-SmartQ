@@ -716,6 +716,11 @@ def handle_tcp_client(client: socket.socket) -> dict[str, Any]:
     action = "UNKNOWN"
     conflict = False
     try:
+        peer_ip = str(client.getpeername()[0])
+    except OSError:
+        peer_ip = "127.0.0.1"
+    client_ip = peer_ip
+    try:
         buf = bytearray()
         while b"\n" not in buf:
             part = client.recv(4096)
@@ -724,6 +729,8 @@ def handle_tcp_client(client: socket.socket) -> dict[str, Any]:
             buf.extend(part)
         req = json.loads(bytes(buf).split(b"\n", 1)[0].decode("utf-8"))
         action = str(req.get("action") or "UNKNOWN")
+        if req.get("client_ip"):
+            client_ip = str(req.get("client_ip")).strip()[:64]
         if action == "TAKE_TICKET":
             res = take_ticket(req.get("category_code", ""), req.get("priority", "NORMAL"), req.get("ic_number", ""), req.get("plate_no", ""))
             tk = res["ticket"]
@@ -819,6 +826,7 @@ def handle_tcp_client(client: socket.socket) -> dict[str, Any]:
         "msg": msg,
         "ms": dur_ms,
         "conflict": conflict,
+        "client_ip": client_ip,
         "udp": udp_ev,
     }
 
@@ -855,6 +863,7 @@ def record_pipe_event(ev: dict[str, Any]) -> None:
     msg = ev.get("msg", "")
     ms = ev.get("ms", 0.0)
     conflict = bool(ev.get("conflict"))
+    client_ip = str(ev.get("client_ip") or "127.0.0.1")
     udp_ev = ev.get("udp")
 
     with _TELEMETRY_LOCK:
@@ -871,6 +880,7 @@ def record_pipe_event(ev: dict[str, Any]) -> None:
                     "channel": child_ch,
                     "action": action,
                     "detail": msg or action,
+                    "client_ip": client_ip,
                     "ms": ms,
                     "time": ts,
                     "status": "Reaped",
@@ -978,7 +988,11 @@ def get_monitor_snapshot(token: str) -> dict[str, Any]:
         conn.close()
 
     with _SSE_LOCK:
-        sse_clients = sum(1 for _, role in _SSE_SUBSCRIBERS if role == "display")
+        sse_clients = sum(1 for e in _SSE_SUBSCRIBERS if e["role"] == "display")
+        connected_clients = [
+            {"ip": e["ip"], "role": e["role"], "connected_at": e["connected_at"]}
+            for e in _SSE_SUBSCRIBERS
+        ]
         udp_seq = _UDP_SEQ
     with _TELEMETRY_LOCK:
         metrics = dict(_METRICS)
@@ -1002,6 +1016,7 @@ def get_monitor_snapshot(token: str) -> dict[str, Any]:
         "metrics": metrics,
         "queue": {"waiting": waiting, "serving": called, "completed": completed},
         "active_staff": active_staff,
+        "connected_clients": connected_clients,
         "ipc_log": ipc_log,
         "parent_log": parent_log,
         "child_history": children,
@@ -1009,20 +1024,19 @@ def get_monitor_snapshot(token: str) -> dict[str, Any]:
 
 
 _SSE_LOCK = threading.Lock()
-_SSE_SUBSCRIBERS: list[tuple[queue.Queue[str], str]] = []
+_SSE_SUBSCRIBERS: list[dict[str, Any]] = []
 _UDP_SEQ = 0
 
 
 def push_sse_event(ev: dict[str, Any], roles: set[str] | None = None) -> None:
     wire = json.dumps(ev, ensure_ascii=False)
     with _SSE_LOCK:
-        dead: list[tuple[queue.Queue[str], str]] = []
+        dead: list[dict[str, Any]] = []
         for entry in _SSE_SUBSCRIBERS:
-            q, role = entry
-            if roles is not None and role not in roles:
+            if roles is not None and entry["role"] not in roles:
                 continue
             try:
-                q.put_nowait(wire)
+                entry["q"].put_nowait(wire)
             except queue.Full:
                 dead.append(entry)
         for entry in dead:
@@ -1065,7 +1079,7 @@ def send_tcp(payload: dict[str, Any], timeout: float = 10.0) -> dict[str, Any]:
     return json.loads(bytes(buf).split(b"\n", 1)[0].decode("utf-8"))
 
 
-def run_concurrent_kiosk_test(token: str, count: int = 5, category: str = "L") -> dict[str, Any]:
+def run_concurrent_kiosk_test(token: str, count: int = 5, category: str = "L", client_ip: str = "127.0.0.1") -> dict[str, Any]:
     """Fire N simultaneous TCP :6050 TAKE_TICKET connections at the exact same millisecond via threading.Barrier."""
     conn = get_db()
     try:
@@ -1097,7 +1111,7 @@ def run_concurrent_kiosk_test(token: str, count: int = 5, category: str = "L") -
             pass
         t1 = time.perf_counter()
         try:
-            res = send_tcp({"action": "TAKE_TICKET", "category_code": cat}, timeout=25.0)
+            res = send_tcp({"action": "TAKE_TICKET", "category_code": cat, "client_ip": client_ip}, timeout=25.0)
             elapsed = round((time.perf_counter() - t1) * 1000.0, 1)
             if res.get("ok"):
                 tk = res["ticket"]
@@ -1315,6 +1329,12 @@ class KioskHandler(BaseHTTPRequestHandler):
     def _monitor_token(self) -> str:
         return self._cookie_value("mdq_monitor_session")
 
+    def _client_ip(self) -> str:
+        xff = str(self.headers.get("X-Forwarded-For", "") or "").split(",")[0].strip()
+        if xff:
+            return xff
+        return str(self.client_address[0] if self.client_address else "127.0.0.1")
+
     def _read_json(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0") or "0")
         raw = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
@@ -1352,25 +1372,47 @@ class KioskHandler(BaseHTTPRequestHandler):
         if path == "/api/display/stream":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("X-Accel-Buffering", "no")
             self.send_header("Connection", "keep-alive")
             self.end_headers()
             req_role = (qs.get("role") or ["display"])[0]
             role = req_role if req_role in ("display", "kiosk", "staff", "monitor") else "display"
+            cid = str((qs.get("cid") or [""])[0])[:24]
             sub_q: queue.Queue[str] = queue.Queue(maxsize=32)
-            entry = (sub_q, role)
+            entry = {
+                "q": sub_q,
+                "role": role,
+                "cid": cid,
+                "ip": self._client_ip(),
+                "connected_at": datetime.now(MY_TZ).strftime("%H:%M:%S"),
+            }
             with _SSE_LOCK:
+                if cid:
+                    for old in list(_SSE_SUBSCRIBERS):
+                        if old.get("cid") == cid and old.get("role") == role:
+                            _SSE_SUBSCRIBERS.remove(old)
+                            try:
+                                old["q"].put_nowait("__CLOSE__")
+                            except queue.Full:
+                                pass
                 _SSE_SUBSCRIBERS.append(entry)
+            if role != "monitor":
+                push_sse_event({"event": "CLIENT_CHANGE", "role": role, "ip": entry["ip"]}, roles={"monitor"})
             try:
+                # 2KB comment padding flushes ngrok / reverse-proxy buffers immediately
+                self.wfile.write((":" + (" " * 2048) + "\n\n").encode("ascii"))
                 hello = json.dumps({"event": "CONNECTED", "udp_port": UDP_PORT, "udp_seq": _UDP_SEQ})
                 self.wfile.write(f"data: {hello}\n\n".encode("utf-8"))
                 self.wfile.flush()
                 while True:
                     try:
-                        payload = sub_q.get(timeout=15)
+                        payload = sub_q.get(timeout=3)
+                        if payload == "__CLOSE__":
+                            break
                         self.wfile.write(f"data: {payload}\n\n".encode("utf-8"))
                     except queue.Empty:
-                        self.wfile.write(b": keepalive\n\n")
+                        self.wfile.write(b": ping\n\n")
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
                 pass
@@ -1378,6 +1420,8 @@ class KioskHandler(BaseHTTPRequestHandler):
                 with _SSE_LOCK:
                     if entry in _SSE_SUBSCRIBERS:
                         _SSE_SUBSCRIBERS.remove(entry)
+                if role != "monitor":
+                    push_sse_event({"event": "CLIENT_CHANGE", "role": role, "ip": entry["ip"]}, roles={"monitor"})
             return
         if path == "/api/tts":
             q = (qs.get("q") or [""])[0]
@@ -1420,13 +1464,14 @@ class KioskHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urlparse(self.path).path
         body = self._read_json()
+        cip = self._client_ip()
 
         if path == "/api/ticket":
-            res = send_tcp({"action": "TAKE_TICKET", **body})
+            res = send_tcp({"action": "TAKE_TICKET", "client_ip": cip, **body})
             self._send_json(200 if res.get("ok") else 400, res)
             return
         if path == "/api/staff/login":
-            res = send_tcp({"action": "STAFF_LOGIN", **body})
+            res = send_tcp({"action": "STAFF_LOGIN", "client_ip": cip, **body})
             if res.get("ok"):
                 tok = res.pop("token")
                 cookie = f"mdq_session={tok}; Path=/; HttpOnly; SameSite=Lax"
@@ -1435,7 +1480,7 @@ class KioskHandler(BaseHTTPRequestHandler):
                 self._send_json(409 if res.get("conflict") else 401, res)
             return
         if path == "/api/monitor/login":
-            res = send_tcp({"action": "MONITOR_LOGIN", **body})
+            res = send_tcp({"action": "MONITOR_LOGIN", "client_ip": cip, **body})
             if res.get("ok"):
                 tok = res.pop("token")
                 cookie = f"mdq_monitor_session={tok}; Path=/; HttpOnly; SameSite=Lax"
@@ -1444,7 +1489,7 @@ class KioskHandler(BaseHTTPRequestHandler):
                 self._send_json(401, res)
             return
         if path == "/api/monitor/logout":
-            res = send_tcp({"action": "STAFF_LOGOUT", "token": self._monitor_token()})
+            res = send_tcp({"action": "STAFF_LOGOUT", "token": self._monitor_token(), "client_ip": cip})
             self._send_json(200, res, [("Set-Cookie", "mdq_monitor_session=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax")])
             return
         if path == "/api/monitor/concurrent-test":
@@ -1452,26 +1497,27 @@ class KioskHandler(BaseHTTPRequestHandler):
                 self._monitor_token(),
                 body.get("count", 5),
                 body.get("category", "L"),
+                client_ip=cip,
             )
             status = 200 if res.get("ok") else (401 if res.get("auth_error") else 400)
             self._send_json(status, res)
             return
         if path == "/api/staff/logout":
-            res = send_tcp({"action": "STAFF_LOGOUT", "token": self._session_token()})
+            res = send_tcp({"action": "STAFF_LOGOUT", "token": self._session_token(), "client_ip": cip})
             self._send_json(200, res, [("Set-Cookie", "mdq_session=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax")])
             return
         if path == "/api/staff/next":
-            res = send_tcp({"action": "CALL_NEXT", "token": self._session_token(), **body})
+            res = send_tcp({"action": "CALL_NEXT", "token": self._session_token(), "client_ip": cip, **body})
             status = 200 if res.get("ok") else (401 if res.get("auth_error") else 400)
             self._send_json(status, res)
             return
         if path == "/api/staff/recall":
-            res = send_tcp({"action": "RECALL_TICKET", "token": self._session_token(), **body})
+            res = send_tcp({"action": "RECALL_TICKET", "token": self._session_token(), "client_ip": cip, **body})
             status = 200 if res.get("ok") else (401 if res.get("auth_error") else 400)
             self._send_json(status, res)
             return
         if path == "/api/staff/complete":
-            res = send_tcp({"action": "COMPLETE_TICKET", "token": self._session_token(), **body})
+            res = send_tcp({"action": "COMPLETE_TICKET", "token": self._session_token(), "client_ip": cip, **body})
             status = 200 if res.get("ok") else (401 if res.get("auth_error") else 400)
             self._send_json(status, res)
             return
