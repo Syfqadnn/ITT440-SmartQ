@@ -957,7 +957,29 @@ def send_udp_notify(udp_ev: dict[str, Any] | None, child_pid: int = 0) -> None:
                 }
             )
         print(f"[UDP :{UDP_PORT}] -> {ev_type} {tk}{extra}", flush=True)
+        if ev_type in ("CALL", "RECALL") and tk and ctr:
+            phrase = build_call_phrase_ms(tk, ctr)
+            threading.Thread(target=fetch_tts_ms, args=(phrase,), daemon=True).start()
+        elif ev_type == "TICKET" and tk:
+            threading.Thread(target=_prewarm_ticket_tts, args=(tk,), daemon=True).start()
     except OSError:
+        pass
+
+
+def _prewarm_ticket_tts(ticket_no: str) -> None:
+    """Pre-synthesize Yasmin voice for active counters while ticket waits so CALL is instant."""
+    try:
+        conn = get_db()
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT counter_no FROM staff_sessions WHERE counter_no != '' ORDER BY counter_no ASC"
+            ).fetchall()
+            ctrs = [r["counter_no"] for r in rows]
+        finally:
+            conn.close()
+        for ctr in ctrs[:4]:
+            fetch_tts_ms(build_call_phrase_ms(ticket_no, ctr))
+    except Exception:
         pass
 
 
@@ -1257,11 +1279,17 @@ def run_tcp_loop() -> None:
 
 
 TTS_CACHE: dict[str, bytes] = {}
-EDGE_VOICES_MS = [
-    os.environ.get("MDQ_TTS_VOICE", "ms-MY-YasminNeural"),
-    "ms-MY-YasminNeural",
-    "en-US-AvaMultilingualNeural",
-]
+_TTS_LOCK = threading.Lock()
+_TTS_INFLIGHT: dict[str, threading.Event] = {}
+TTS_VOICE_SINGLE = "ms-MY-YasminNeural"
+
+
+def build_call_phrase_ms(ticket_no: str, counter_no: str) -> str:
+    digits_ms = {"0": "kosong", "1": "satu", "2": "dua", "3": "tiga", "4": "empat", "5": "lima", "6": "enam", "7": "tujuh", "8": "lapan", "9": "sembilan"}
+    spelled = " ".join(digits_ms.get(ch, ch) for ch in str(ticket_no or "").upper())
+    ctr_num = "".join(ch for ch in str(counter_no or "") if ch.isdigit()) or "1"
+    ctr_word = {"1": "satu", "2": "dua", "3": "tiga", "4": "empat"}.get(ctr_num, ctr_num)
+    return f"{spelled}, Kaunter {ctr_word}."
 
 
 async def _edge_tts_synth(text: str, voice: str) -> bytes:
@@ -1276,38 +1304,53 @@ async def _edge_tts_synth(text: str, voice: str) -> bytes:
 
 
 def fetch_tts_ms(text: str) -> bytes | None:
+    """Synthesize Malay voice strictly using ONE consistent voice (ms-MY-YasminNeural)."""
     q = str(text or "").strip()[:160]
     if not q:
         return None
-    if q in TTS_CACHE:
-        return TTS_CACHE[q]
+
+    with _TTS_LOCK:
+        cached = TTS_CACHE.get(q)
+        if cached:
+            return cached
+        inflight = _TTS_INFLIGHT.get(q)
+        if inflight is None:
+            inflight = threading.Event()
+            _TTS_INFLIGHT[q] = inflight
+            is_owner = True
+        else:
+            is_owner = False
+
+    if not is_owner:
+        inflight.wait(timeout=18.0)
+        with _TTS_LOCK:
+            return TTS_CACHE.get(q)
 
     data: bytes | None = None
-    # Primary: Authentic Malaysian female neural voice (ms-MY-YasminNeural) with female multilingual fallback
-    for voice in EDGE_VOICES_MS:
-        try:
-            data = asyncio.run(asyncio.wait_for(_edge_tts_synth(q, voice), timeout=5.0))
-            if data:
-                break
-        except Exception:
-            data = None
+    try:
+        # Strictly ONE consistent female Malaysian voice (ms-MY-YasminNeural) — never switch voice
+        for attempt in range(2):
+            try:
+                data = asyncio.run(asyncio.wait_for(_edge_tts_synth(q, TTS_VOICE_SINGLE), timeout=12.0))
+                if data:
+                    break
+            except Exception:
+                data = None
+            if attempt < 1:
+                time.sleep(0.25)
 
-    # Fallback: Google Translate Malay TTS
-    if not data:
-        url = f"https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=ms&q={quote(q)}"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                data = resp.read()
-        except Exception:
-            return None
-
-    if data:
-        if len(TTS_CACHE) > 200:
-            TTS_CACHE.clear()
-        TTS_CACHE[q] = data
-        return data
-    return None
+        if data:
+            with _TTS_LOCK:
+                if len(TTS_CACHE) > 250:
+                    TTS_CACHE.clear()
+                TTS_CACHE[q] = data
+            return data
+        return None
+    finally:
+        with _TTS_LOCK:
+            ev = _TTS_INFLIGHT.pop(q, None)
+        if ev is not None:
+            ev.set()
 
 
 class KioskHandler(BaseHTTPRequestHandler):

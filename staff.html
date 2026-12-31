@@ -219,27 +219,6 @@
             gap: 8px;
         }
 
-        .btn-sound {
-            background: rgba(217, 174, 95, 0.14);
-            border: 1px solid rgba(217, 174, 95, 0.48);
-            color: var(--gold-bright);
-            font-size: 0.78rem;
-            font-weight: 600;
-            padding: 7px 11px;
-            border-radius: 8px;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            transition: all 0.18s ease;
-        }
-
-        .btn-sound.muted {
-            background: rgba(255, 255, 255, 0.06);
-            border-color: rgba(173, 203, 250, 0.25);
-            color: #93accf;
-        }
-
         .btn-logout {
             background: rgba(255, 255, 255, 0.07);
             border: 1px solid rgba(173, 203, 250, 0.30);
@@ -1157,14 +1136,6 @@
                     <span class="staff-bar-user"><strong id="u-name">-</strong> <span id="u-ctr">@staff</span></span>
                 </div>
                 <div class="staff-bar-actions">
-                    <button type="button" class="btn-sound" id="btn-sound" title="Bunyi Panggilan">
-                        <svg id="ico-sound" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
-                            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
-                            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
-                        </svg>
-                        <span id="txt-sound">Bunyi</span>
-                    </button>
                     <button type="button" class="btn-logout" id="btn-logout">Log Keluar</button>
                 </div>
             </div>
@@ -1340,8 +1311,6 @@
                 ctrOccupied: (c, u) => `${c} — Digunakan (${u})`,
                 ctrYours: (c, u) => `${c} — Sesi anda (${u})`,
                 allBusy: "Semua kaunter sedang digunakan buat masa ini.",
-                soundOn: "Bunyi",
-                soundOff: "Senyap",
                 footer: "Panel Kawalan Kaunter MyDrive-Q • TCP :6050"
             },
             en: {
@@ -1383,8 +1352,6 @@
                 ctrOccupied: (c, u) => `${c} — Occupied (${u})`,
                 ctrYours: (c, u) => `${c} — Your session (${u})`,
                 allBusy: "All counters are currently occupied.",
-                soundOn: "Sound",
-                soundOff: "Muted",
                 footer: "MyDrive-Q Staff Counter Panel • TCP :6050"
             }
         };
@@ -1397,108 +1364,6 @@
         let lastOccupancy = null;
         let pollTimer = null;
         let loginPollTimer = null;
-        let soundEnabled = true;
-        let audioCtx = null;
-        let activeAudio = null;
-        let ttsTimer = null;
-
-        function ensureAudio() {
-            const Ctx = window.AudioContext || window.webkitAudioContext;
-            if (!Ctx) return null;
-            if (!audioCtx) audioCtx = new Ctx();
-            if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
-            return audioCtx;
-        }
-
-        /* Crisp 2-tone JPJ/Bank "Ding-Dong" bell chime via Web Audio API */
-        function playChime() {
-            const ctx = ensureAudio();
-            if (!ctx) return;
-            const now = ctx.currentTime;
-            const notes = [
-                { freq: 659.25, overtone: 1318.5, start: 0.0, dur: 0.55 },   // E5 (Ding)
-                { freq: 523.25, overtone: 1046.5, start: 0.30, dur: 0.85 },  // C5 (Dong)
-            ];
-            notes.forEach(n => {
-                const osc = ctx.createOscillator();
-                const osc2 = ctx.createOscillator();
-                const gain = ctx.createGain();
-                const gain2 = ctx.createGain();
-
-                osc.type = "sine";
-                osc.frequency.setValueAtTime(n.freq, now + n.start);
-                osc2.type = "triangle";
-                osc2.frequency.setValueAtTime(n.overtone, now + n.start);
-
-                gain.gain.setValueAtTime(0.0001, now + n.start);
-                gain.gain.linearRampToValueAtTime(0.28, now + n.start + 0.015);
-                gain.gain.exponentialRampToValueAtTime(0.0008, now + n.start + n.dur);
-
-                gain2.gain.setValueAtTime(0.0001, now + n.start);
-                gain2.gain.linearRampToValueAtTime(0.06, now + n.start + 0.015);
-                gain2.gain.exponentialRampToValueAtTime(0.0005, now + n.start + n.dur * 0.7);
-
-                osc.connect(gain).connect(ctx.destination);
-                osc2.connect(gain2).connect(ctx.destination);
-
-                osc.start(now + n.start);
-                osc2.start(now + n.start);
-                osc.stop(now + n.start + n.dur + 0.05);
-                osc2.stop(now + n.start + n.dur + 0.05);
-            });
-        }
-
-        function spellTicketMs(ticketNo) {
-            const digitsMs = { "0":"kosong","1":"satu","2":"dua","3":"tiga","4":"empat","5":"lima","6":"enam","7":"tujuh","8":"lapan","9":"sembilan" };
-            return String(ticketNo || "").toUpperCase().split("").map(ch => digitsMs[ch] || ch).join(" ");
-        }
-
-        function stopVoice() {
-            if (ttsTimer) { clearTimeout(ttsTimer); ttsTimer = null; }
-            if (activeAudio) {
-                try { activeAudio.pause(); activeAudio.currentTime = 0; } catch (_) {}
-                activeAudio = null;
-            }
-            if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-        }
-
-        function announceTicket(ticketNo, counterNo) {
-            if (!soundEnabled) return;
-            stopVoice();
-            playChime();
-
-            const spelled = spellTicketMs(ticketNo);
-            const ctrNum = String(counterNo || "").replace(/[^0-9]/g, "") || "1";
-            const digitsMs = { "1":"satu","2":"dua","3":"tiga","4":"empat" };
-            const phrase = `${spelled}, Kaunter ${digitsMs[ctrNum] || ctrNum}.`;
-
-            // Preload authentic Bahasa Melayu Malaysia (tl=ms) audio immediately while Ding-Dong rings
-            const audio = new Audio(`/api/tts?q=${encodeURIComponent(phrase)}`);
-            audio.preload = "auto";
-            activeAudio = audio;
-
-            ttsTimer = setTimeout(() => {
-                audio.play().catch(() => {
-                    // Offline fallback if no internet access for /api/tts
-                    if ("speechSynthesis" in window) {
-                        const utter = new SpeechSynthesisUtterance(phrase);
-                        utter.lang = "ms-MY";
-                        utter.rate = 0.92;
-                        window.speechSynthesis.speak(utter);
-                    }
-                });
-            }, 620);
-        }
-
-        function updateSoundBtn() {
-            const btn = document.getElementById("btn-sound");
-            const t = I18N[lang];
-            btn.classList.toggle("muted", !soundEnabled);
-            document.getElementById("txt-sound").textContent = soundEnabled ? t.soundOn : t.soundOff;
-            document.getElementById("ico-sound").innerHTML = soundEnabled
-                ? '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>'
-                : '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>';
-        }
 
         function formatDur(sec) {
             const s = Math.max(0, Math.floor(sec || 0));
@@ -1567,7 +1432,6 @@
             document.getElementById("txt-footer").textContent = t.footer;
             updateClock();
             updateFilterUI();
-            updateSoundBtn();
             if (lastState) renderState(lastState);
             if (lastOccupancy) renderLoginCounters();
         }
@@ -1876,26 +1740,15 @@
             });
         });
 
-        document.getElementById("btn-sound").addEventListener("click", () => {
-            soundEnabled = !soundEnabled;
-            updateSoundBtn();
-            if (soundEnabled) playChime();
-            else stopVoice();
-        });
-
         document.getElementById("btn-next").addEventListener("click", () => {
-            ensureAudio();
             runAction("/api/staff/next", { counter_no: currentCounter, category_filter: categoryFilter }, (d) => {
                 setFeedback(I18N[lang].msgCalled(d.ticket.ticket_no, d.ticket.counter_no), false, d.worker_pid);
-                announceTicket(d.ticket.ticket_no, d.ticket.counter_no);
             });
         });
 
         document.getElementById("btn-recall").addEventListener("click", () => {
-            ensureAudio();
             runAction("/api/staff/recall", { counter_no: currentCounter }, (d) => {
                 setFeedback(I18N[lang].msgRecalled(d.ticket.ticket_no, d.ticket.recall_count), false, d.worker_pid);
-                announceTicket(d.ticket.ticket_no, d.ticket.counter_no);
             });
         });
 

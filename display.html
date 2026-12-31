@@ -493,7 +493,10 @@
         let audioUnlocked = false;
         let audioCtx = null;
         let activeAudio = null;
+        let activeVoiceNode = null;
+        let activeBlobUrl = null;
         let ttsTimer = null;
+        let announceSeq = 0;
 
         function ensureAudio() {
             const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -505,10 +508,10 @@
             return audioCtx;
         }
 
-        function playChime() {
-            const ctx = ensureAudio();
+        function playChime(ctxArg, startTime) {
+            const ctx = ctxArg || ensureAudio();
             if (!ctx) return;
-            const now = ctx.currentTime;
+            const now = typeof startTime === "number" ? startTime : ctx.currentTime;
             const notes = [
                 { freq: 659.25, overtone: 1318.5, start: 0.0, dur: 0.55 },
                 { freq: 523.25, overtone: 1046.5, start: 0.30, dur: 0.85 },
@@ -547,29 +550,71 @@
         }
 
         function stopVoice() {
+            announceSeq += 1;
             if (ttsTimer) { clearTimeout(ttsTimer); ttsTimer = null; }
+            if (activeVoiceNode) {
+                try { activeVoiceNode.stop(); activeVoiceNode.disconnect(); } catch (_) {}
+                activeVoiceNode = null;
+            }
             if (activeAudio) {
                 try { activeAudio.pause(); activeAudio.currentTime = 0; } catch (_) {}
                 activeAudio = null;
             }
+            if (activeBlobUrl) {
+                try { URL.revokeObjectURL(activeBlobUrl); } catch (_) {}
+                activeBlobUrl = null;
+            }
         }
 
-        function announceTV(ticketNo, counterNo) {
+        async function announceTV(ticketNo, counterNo) {
             if (!soundEnabled || !audioUnlocked) return;
             stopVoice();
-            playChime();
+            const mySeq = announceSeq;
 
             const spelled = spellTicketMs(ticketNo);
             const ctrNum = String(counterNo || "").replace(/[^0-9]/g, "") || "1";
             const digitsMs = { "1":"satu","2":"dua","3":"tiga","4":"empat" };
             const phrase = `${spelled}, Kaunter ${digitsMs[ctrNum] || ctrNum}.`;
 
-            const audio = new Audio(`/api/tts?q=${encodeURIComponent(phrase)}`);
-            audio.preload = "auto";
-            activeAudio = audio;
-            ttsTimer = setTimeout(() => {
-                audio.play().catch(() => {});
-            }, 620);
+            // Fetch & decode single Yasmin voice FIRST so there is ZERO delay after Ding-Dong
+            let rawBuf = null;
+            try {
+                const res = await fetch(`/api/tts?q=${encodeURIComponent(phrase)}`, { cache: "no-store" });
+                if (res.ok) rawBuf = await res.arrayBuffer();
+            } catch (_) {}
+
+            if (mySeq !== announceSeq || !soundEnabled) return;
+
+            const ctx = ensureAudio();
+            if (ctx && rawBuf && rawBuf.byteLength > 0) {
+                try {
+                    const audioBuf = await ctx.decodeAudioData(rawBuf.slice(0));
+                    if (mySeq !== announceSeq || !soundEnabled) return;
+                    if (ctx.state === "suspended") await ctx.resume();
+                    const t0 = ctx.currentTime + 0.02;
+                    playChime(ctx, t0);
+                    const src = ctx.createBufferSource();
+                    src.buffer = audioBuf;
+                    src.connect(ctx.destination);
+                    src.onended = () => { if (activeVoiceNode === src) activeVoiceNode = null; };
+                    activeVoiceNode = src;
+                    // Sample-accurate start right after Ding-Dong (zero delay!)
+                    src.start(t0 + 0.56);
+                    return;
+                } catch (_) {}
+            }
+
+            // Fallback: play buffered Blob <audio> right after Ding-Dong, or chime only if offline
+            playChime(ctx);
+            if (rawBuf && rawBuf.byteLength > 0) {
+                const url = URL.createObjectURL(new Blob([rawBuf], { type: "audio/mpeg" }));
+                activeBlobUrl = url;
+                const audio = new Audio(url);
+                activeAudio = audio;
+                ttsTimer = setTimeout(() => {
+                    if (mySeq === announceSeq && soundEnabled) audio.play().catch(() => {});
+                }, 560);
+            }
         }
 
         function updateSoundBtn() {
